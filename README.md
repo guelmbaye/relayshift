@@ -4,7 +4,7 @@
 
 [![Release candidate](https://img.shields.io/badge/release-v0.5.0--rc1-238636)](https://github.com/guelmbaye/relayshift/tree/v0.5.0-rc1)
 [![Devvit](https://img.shields.io/badge/Devvit-0.0.1.46-FF4500)](https://developers.reddit.com/apps/relayshift-game26)
-![RC1 automated tests](https://img.shields.io/badge/RC1%20tests-40%20passed-238636)
+![Tests](https://img.shields.io/badge/tests-40%2F40-brightgreen)
 [![Demo](https://img.shields.io/badge/YouTube-gameplay%20demo-FF0000)](https://youtu.be/ZSyWJqhA9Qo)
 
 **Your victory is someone else's next puzzle.**
@@ -19,7 +19,7 @@ Created for [Reddit's Game of the Day Hackathon 2026](https://redditgameofday202
 
 | Resource | Link |
 | --- | --- |
-| Play on Reddit | [r/RelayShiftGame26](https://www.reddit.com/r/RelayShiftGame26/) — open the RELAYSHIFT interactive game post |
+| Play on Reddit | [r/RelayShiftGame26](https://www.reddit.com/r/RelayShiftGame26/comments/1xzqq2v/relayshift_one_daily_puzzle_endless_handoffs/) — open the RELAYSHIFT interactive game post |
 | Gameplay video | [Watch the jury demo](https://youtu.be/ZSyWJqhA9Qo) |
 | Hackathon submission | [RELAYSHIFT on Devpost](https://devpost.com/software/relayshift-one-puzzle-infinite-handoffs) |
 | Developer listing | [relayshift-game26](https://developers.reddit.com/apps/relayshift-game26) |
