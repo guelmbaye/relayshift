@@ -1,0 +1,33 @@
+import type { Effect } from './game';
+
+export type RelayNode = {
+  id: string;
+  parentId: string | null;
+  effect: Effect;
+  seed: string;
+  depth: number;
+  author: string;
+  createdAt: string;
+};
+export type PlayerProgress = {
+  nodeId: string;
+  status: 'solved' | 'passed';
+  childId?: string;
+};
+export type RelayDay = {
+  version: 2;
+  day: string;
+  postId: string;
+  nodes: RelayNode[];
+  progress: Record<string, PlayerProgress>;
+};
+export type PublicRelayState = {
+  day: string;
+  postId: string;
+  challenge: RelayNode;
+  progress: PlayerProgress | null;
+  nodes: RelayNode[];
+  handoffs: number;
+  maxDepth: number;
+  canSubmit: boolean;
+};

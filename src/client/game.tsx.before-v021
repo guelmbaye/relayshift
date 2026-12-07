@@ -1,0 +1,166 @@
+import './relayshift.css';
+import { createRoot } from 'react-dom/client';
+import { useCallback, useEffect, useState } from 'react';
+import { createBoard, findRoute, portsAt, type Choice, type Tile } from '../shared/game';
+import type { PlayerProgress, PublicRelayState, RelayNode } from '../shared/types';
+
+async function jsonApi<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(`/api/${path}`, {
+    ...options,
+    headers: { 'content-type': 'application/json', ...options?.headers },
+  });
+  const body = await response.json();
+  if (!response.ok) throw new Error(body.error || `Server error ${response.status}`);
+  return body as T;
+}
+const endPoints: Record<number, [number, number]> = { 0: [50, 2], 1: [98, 50], 2: [50, 98], 3: [2, 50] };
+
+function Rail({ tile, index, onRotate, highlight, disabled }: { tile: Tile; index: number; onRotate: () => void; highlight: boolean; disabled: boolean }) {
+  const start = index === 10;
+  const goal = index === 14;
+  return <button
+    className={`rs-tile ${start ? 'rs-start' : ''} ${goal ? 'rs-goal' : ''} ${highlight ? 'rs-connected' : ''}`}
+    aria-label={`${start ? 'Start station' : goal ? 'Destination' : 'Rotate rail'} row ${Math.floor(index / 5) + 1}, column ${index % 5 + 1}`}
+    disabled={disabled || tile.locked}
+    onClick={onRotate}
+  >
+    <svg viewBox="0 0 100 100" aria-hidden="true">
+      {portsAt(tile).map((dir) => {
+        const [x, y] = endPoints[dir]!;
+        return <g key={dir}>
+          <line x1="50" y1="50" x2={x} y2={y} stroke="#3d626a" strokeWidth="19" strokeLinecap="round" />
+          <line x1="50" y1="50" x2={x} y2={y} stroke="#f1f5de" strokeWidth="11" strokeLinecap="round" />
+        </g>;
+      })}
+      <circle cx="50" cy="50" r="7" fill="#112b31" />
+      {start && <circle cx="50" cy="50" r="15" fill="#b8ff75" />}
+      {goal && <rect x="36" y="36" width="28" height="28" rx="5" fill="#ff9ab0" />}
+    </svg>
+  </button>;
+}
+
+function App() {
+  const [state, setState] = useState<PublicRelayState | null>(null);
+  const [tiles, setTiles] = useState<Tile[]>([]);
+  const [rotations, setRotations] = useState(0);
+  const [connected, setConnected] = useState<number[]>([]);
+  const [progress, setProgress] = useState<PlayerProgress | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('Loading the daily relay…');
+  const [failed, setFailed] = useState(false);
+
+  const load = useCallback(async (node?: string) => {
+    try {
+      setBusy(true);
+      const data = await jsonApi<PublicRelayState>(`state${node ? `?node=${encodeURIComponent(node)}` : ''}`);
+      setState(data);
+      setProgress(data.progress);
+      setTiles(createBoard(data.challenge.seed, data.challenge.effect).tiles);
+      setRotations(0);
+      setConnected([]);
+      setFailed(false);
+      setMessage(data.progress?.status === 'passed'
+        ? 'You passed your official challenge today. Explore the other branches!'
+        : data.progress?.status === 'solved'
+          ? 'Official solution recorded. Pick a twist to pass it on.'
+          : 'Rotate the rails to connect green to pink. Then press Test route.');
+    } catch (err) {
+      setFailed(true);
+      setMessage(err instanceof Error ? err.message : 'Could not load RELAYSHIFT');
+    } finally { setBusy(false); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+
+  const solvedOfficially = progress?.status === 'solved' && state?.challenge.id === progress.nodeId;
+  const passed = progress?.status === 'passed';
+  const otherOfficialBranch = progress?.status === 'solved' && state?.challenge.id !== progress.nodeId;
+  const canEdit = !busy && !connected.length && !solvedOfficially && !passed;
+
+  function rotate(index: number) {
+    if (!canEdit) return;
+    setTiles((prior) => prior.map((tile, i) => i === index ? { ...tile, rotation: (tile.rotation + 1) % 4 } : tile));
+    setRotations((n) => n + 1);
+  }
+  function reset() {
+    if (!state || !canEdit) return;
+    setTiles(createBoard(state.challenge.seed, state.challenge.effect).tiles);
+    setRotations(0);
+    setMessage('Board reset. Find the route!');
+  }
+  async function testRoute() {
+    if (!state || busy || solvedOfficially || passed) return;
+    const path = findRoute(tiles);
+    if (!path) { setMessage('Not connected yet. Check that adjacent rails touch.'); return; }
+    setConnected(path);
+    if (!state.canSubmit || otherOfficialBranch) {
+      setMessage('Practice route complete! Sign in to Reddit to make an official handoff.');
+      return;
+    }
+    try {
+      setBusy(true);
+      const data = await jsonApi<{ progress: PlayerProgress }>('complete', {
+        method: 'POST', body: JSON.stringify({ day: state.day, challengeId: state.challenge.id, orientations: tiles.map((t) => t.rotation) }),
+      });
+      setProgress(data.progress);
+      setMessage('⚡ Delivery complete! Select the twist for your next player.');
+    } catch (err) {
+      setConnected([]);
+      setMessage(err instanceof Error ? err.message : 'Could not confirm the route');
+    } finally { setBusy(false); }
+  }
+  async function handoff(choice: Choice) {
+    if (!state || !solvedOfficially || busy) return;
+    try {
+      setBusy(true);
+      const { child } = await jsonApi<{ child: RelayNode }>('handoff', {
+        method: 'POST', body: JSON.stringify({ day: state.day, choice }),
+      });
+      setMessage(`You created ${choice === 'detour' ? 'a detour' : 'a switch'}! New branch #${child.id.slice(-5)} is live for the next Redditor.`);
+      await load(child.id);
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : 'Could not create handoff');
+    } finally { setBusy(false); }
+  }
+  async function copyResult() {
+    if (!state) return;
+    const value = `RELAYSHIFT ${state.day} 🚂 ${state.handoffs} community handoffs · Depth ${state.maxDepth}. Play on Reddit!`;
+    try { await navigator.clipboard.writeText(value); setMessage('Result copied.'); }
+    catch { setMessage(value); }
+  }
+  return <main className="rs-app">
+    <header className="rs-header">
+      <div><div className="rs-eyebrow">ONE PUZZLE · INFINITE HANDOFFS</div><h1>RELAY<span>SHIFT</span></h1><p>Solve the route. Change the rules. Pass it on.</p></div>
+      <div className="rs-day">{state ? `${state.day} · UTC` : 'DAILY RELAY'}</div>
+    </header>
+    <div className="rs-layout">
+      <section className="rs-card" aria-label="Daily railway puzzle">
+        <div className="rs-heading"><h2>Today's relay</h2><span className="rs-pill">{state?.challenge.parentId ? `DEPTH ${state.challenge.depth}` : 'ROOT'}</span></div>
+        <p className="rs-muted">Tap rails to rotate. Connect the <strong>green</strong> station to the <strong>pink</strong> destination.</p>
+        <div className="rs-board">
+          {tiles.length === 25 ? tiles.map((tile, i) => <Rail key={i} tile={tile} index={i} disabled={!canEdit} highlight={connected.includes(i)} onRotate={() => rotate(i)} />)
+            : <div className="rs-loading">{failed ? 'Unavailable' : 'Preparing the puzzle…'}</div>}
+        </div>
+        <div className="rs-stats"><div>Rotations<strong>{rotations}</strong></div><div>Depth<strong>{state?.challenge.depth ?? 0}</strong></div><div>Link<strong>{connected.length ? 'CONNECTED' : 'OPEN'}</strong></div></div>
+        <div className="rs-actions"><button onClick={() => void testRoute()} disabled={!canEdit || tiles.length !== 25} className="rs-primary">Test route →</button><button onClick={reset} disabled={!canEdit} className="rs-secondary">Reset</button></div>
+        <p role="status" className="rs-message">{message}</p>
+        {otherOfficialBranch && <div className="rs-win"><p>You solved a different branch today. Return to your original branch to pass on your twist.</p><button className="rs-secondary" onClick={() => void load(progress!.nodeId)}>Back to my solved challenge</button></div>}
+        {solvedOfficially && <div className="rs-win"><h3>⚡ Delivery complete!</h3><p>Choose a twist to give the next Redditor.</p><div className="rs-twists"><button disabled={busy} onClick={() => void handoff('detour')}>↝ Add a detour<small>Make the journey longer</small></button><button disabled={busy} onClick={() => void handoff('switch')}>⤨ Change the switch<small>Introduce a junction</small></button></div></div>}
+        {passed && <div className="rs-win"><h3>🎉 Handoff published!</h3><p>Another Redditor can now play your version. Return tomorrow for the next seed.</p><button className="rs-secondary" onClick={() => void load()}>See latest relay</button></div>}
+      </section>
+      <aside className="rs-card rs-aside">
+        <h2>Community relay tree</h2><p className="rs-muted">Every handoff creates a new branch. None of the other players' challenges are overwritten.</p>
+        <div className="rs-totals"><div><strong>{state?.handoffs ?? 0}</strong><small>Handoffs today</small></div><div><strong>{state?.maxDepth ?? 0}</strong><small>Deepest chain</small></div></div>
+        <h3>Latest branches</h3>
+        <ul className="rs-tree">{state?.nodes.map((node) => <li key={node.id}>
+          <button className={state.challenge.id === node.id ? 'rs-selected' : ''} onClick={() => void load(node.id)} disabled={busy}>
+            <span>{node.effect === 'root' ? '◉ Daily root' : node.effect === 'detour' ? '↝ Detour' : '⤨ Switch'} <small>· depth {node.depth}</small></span>
+            <small>{node.author}</small>
+          </button>
+        </li>)}</ul>
+        <div className="rs-actions"><button className="rs-secondary" onClick={() => void load()} disabled={busy}>Refresh branches</button><button className="rs-secondary" onClick={() => void copyResult()} disabled={!state}>Copy result</button></div>
+        <p className="rs-footnote">The same Reddit post receives new UTC daily puzzles. Official handoffs require Reddit login. One official handoff per account, per day, per post.</p>
+      </aside>
+    </div>
+  </main>;
+}
+createRoot(document.getElementById('root')!).render(<App />);

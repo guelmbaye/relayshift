@@ -1,0 +1,9 @@
+const test=require('node:test'),assert=require('node:assert/strict');
+const {myStation,recoverContribution,frontierStation}=require('../.relay-test-build/shared/engagement.js');
+const day='2026-11-20';const N=(id,parentId,depth,effect='detour')=>({id,parentId,depth,effect,seed:id,author:'test',createdAt:day+'T00:00:00Z'});
+const root=N('root',null,0,'root'),a=N('a','root',1,'switch'),b=N('b','a',2),c=N('c','a',2),d=N('d','b',3);
+const state={day,postId:'t3_abc123',nodes:[d,c,b,a,root],challenge:a,progress:{status:'passed',nodeId:'root',childId:'a'},quality:{minCells:11,minTurns:7,minJunctions:3},handoffs:4,maxDepth:3,canSubmit:true};
+test('G11 saved station has only direct real continuations, not grandchildren',()=>{const own=myStation(state,day);assert.equal(own.station.number,1);assert.deepEqual(own.next.map(r=>r.node.id),['b','c']);});
+test('G11 reload recovers receipt only when own verified station is selected',()=>{assert.equal(recoverContribution(state,day).childId,'a');assert.equal(recoverContribution({...state,challenge:b},day),null);assert.equal(recoverContribution({...state,quality:null},day),null);});
+test('G11 archives, anonymous and forged ownership cannot claim contribution',()=>{for(const s of [{...state,day:'2026-11-19'},{...state,progress:null},{...state,progress:{...state.progress,nodeId:'b'}},{...state,progress:{...state.progress,status:'solved'}},{...state,nodes:[d,c,b,a]}])assert.equal(myStation(s,day),null);});
+test('G11 only eligible players get a deterministic existing frontier suggestion',()=>{const eligible={...state,progress:null};assert.equal(frontierStation(eligible,day).node.id,'d');assert.equal(frontierStation({...eligible,canSubmit:false},day),null);assert.equal(frontierStation(state,day),null);assert.equal(frontierStation(eligible,'2026-11-21'),null);assert.equal(frontierStation({...eligible,nodes:[root]},day),null);assert.equal(frontierStation({...eligible,nodes:[c,b,a,root]},day).node.id,'b');});

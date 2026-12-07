@@ -1,0 +1,101 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const game = require('../.relay-test-build/shared/game.js');
+const relay = require('../.relay-test-build/server/core/relay.js');
+
+class FakeRedis {
+  #values = new Map();
+  #version = new Map();
+  async get(key) { return this.#values.get(key) || null; }
+  async watch(key) {
+    const old = this.#version.get(key) || 0;
+    let queued;
+    return {
+      async multi() {},
+      async set(k, value) { queued = [k, value]; },
+      exec: async () => {
+        // JS executes this synchronous section without interleaving.
+        if ((this.#version.get(key) || 0) !== old) return null;
+        if (!queued) return [];
+        const [k, value] = queued;
+        this.#values.set(k, value);
+        this.#version.set(k, (this.#version.get(k) || 0) + 1);
+        return ['OK'];
+      },
+      async discard() {}, async unwatch() {},
+    };
+  }
+}
+const post = 't3_abc123';
+const today = game.getUtcDay();
+const solve = (node) => game.createBoard(node.seed, node.effect).tiles.map(() => 0);
+
+// Verifies the exact orientation payload accepted by the server, not just a path count.
+test('1,000 boards of each effect retain a valid authored solution and detours are long', () => {
+  for (const effect of ['root', 'detour', 'switch']) for (let i = 0; i < 1000; i++) {
+    const board = game.createBoard(`${effect}:${i}`, effect);
+    assert.ok(game.findRoute(board.tiles.map((tile) => ({ ...tile, rotation: 0 }))), `${effect}:${i}`);
+    if (effect === 'detour') assert.ok(board.authoredPath.length >= 11);
+    assert.equal(board.tiles.length, 25);
+    assert.equal(game.findRoute(board.tiles), null, `${effect}:${i} should require play`);
+    if (effect === 'switch') assert.ok(board.authoredPath.filter((index) => board.tiles[index].ports.length === 3).length >= 2);
+  }
+});
+
+test('A -> B -> C: separate authenticated users, persistent ancestry', async () => {
+  const store = new FakeRedis();
+  const a = await relay.readRelay(store, post, 't2_A');
+  assert.equal(a.challenge.id, 'root');
+  assert.equal(a.handoffs, 0);
+  await relay.completeRelay(store, post, 't2_A', { day: today, challengeId: 'root', orientations: solve(a.challenge) });
+  const bnode = await relay.handoffRelay(store, post, 't2_A', { day: today, choice: 'detour' });
+  const b = await relay.readRelay(store, post, 't2_B');
+  assert.equal(b.challenge.id, bnode.id);
+  assert.equal(b.challenge.parentId, 'root');
+  await relay.completeRelay(store, post, 't2_B', { day: today, challengeId: bnode.id, orientations: solve(bnode) });
+  const cnode = await relay.handoffRelay(store, post, 't2_B', { day: today, choice: 'switch' });
+  const c = await relay.readRelay(store, post, 't2_C');
+  assert.equal(c.challenge.id, cnode.id);
+  assert.equal(c.challenge.depth, 2);
+  assert.equal(c.handoffs, 2);
+  assert.equal(c.maxDepth, 2);
+});
+
+test('forged route, invalid orientations, anonymous submissions, and duplicate daily completions fail', async () => {
+  const store = new FakeRedis();
+  const initial = await relay.readRelay(store, post, 't2_A');
+  await assert.rejects(relay.completeRelay(store, post, '', { day: today, challengeId: 'root', orientations: solve(initial.challenge) }), /Sign in/);
+  await assert.rejects(relay.completeRelay(store, post, 't2_A', { day: today, challengeId: 'root', orientations: Array(25).fill(9) }), /route does not connect/);
+  await assert.rejects(relay.completeRelay(store, post, 't2_A', { day: '2026-01-01', challengeId: 'root', orientations: solve(initial.challenge) }), /New daily/);
+  const board = game.createBoard(initial.challenge.seed, 'root');
+  const invalid = Array(25).fill(0); invalid[10] = 1; // START is locked.
+  assert.equal(game.boardFromOrientations(initial.challenge.seed, 'root', invalid), null);
+  await relay.completeRelay(store, post, 't2_A', { day: today, challengeId: 'root', orientations: solve(initial.challenge) });
+  await relay.handoffRelay(store, post, 't2_A', { day: today, choice: 'switch' });
+  await assert.rejects(relay.completeRelay(store, post, 't2_A', { day: today, challengeId: 'another', orientations: solve(initial.challenge) }), /already completed/);
+  assert.ok(board.authoredPath.length > 0);
+});
+
+test('double click to handoff is idempotent, even if second choice differs', async () => {
+  const store = new FakeRedis();
+  const initial = await relay.readRelay(store, post, 't2_A');
+  await relay.completeRelay(store, post, 't2_A', { day: today, challengeId: 'root', orientations: solve(initial.challenge) });
+  const [one, two] = await Promise.all([
+    relay.handoffRelay(store, post, 't2_A', { day: today, choice: 'detour' }),
+    relay.handoffRelay(store, post, 't2_A', { day: today, choice: 'switch' }),
+  ]);
+  assert.equal(one.id, two.id);
+  const latest = await relay.readRelay(store, post, 't2_B');
+  assert.equal(latest.handoffs, 1);
+});
+
+test('ten simultaneous players add ten sibling branches without lost updates', async () => {
+  const store = new FakeRedis();
+  const root = (await relay.readRelay(store, post, 't2_TEST')).challenge;
+  const ids = Array.from({ length: 10 }, (_, i) => `t2_Player${i}`);
+  await Promise.all(ids.map((userId) => relay.completeRelay(store, post, userId, { day: today, challengeId: root.id, orientations: solve(root) })));
+  const children = await Promise.all(ids.map((userId, i) => relay.handoffRelay(store, post, userId, { day: today, choice: i % 2 ? 'switch' : 'detour' })));
+  assert.equal(new Set(children.map((child) => child.id)).size, 10);
+  for (const child of children) assert.equal(child.parentId, 'root');
+  assert.equal((await relay.readRelay(store, post, 't2_Observer')).handoffs, 10);
+});

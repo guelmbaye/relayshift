@@ -1,0 +1,42 @@
+node_modules
+.DS_Store
+dist
+.env
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+coverage/
+*.tsbuildinfo
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+.devvit/
+.npmrc
+
+# RELAYSHIFT development backups
+.relay-*-backup/
+.relay-test-build/
+devvit.json.before-relayshift
+
+# Local IDE settings
+.vscode/
+.idea/
+
+# Temporary files and logs
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+
+# Local release evidence
+evidence/
